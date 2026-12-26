@@ -1,0 +1,84 @@
+name: Verify missing local image crash
+on:
+  push:
+    branches: ['verify/**']
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: crash before the fix, pass after
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 3
+      - uses: ./.github/actions/setup-xcode
+      - name: Probe the Foundation and UIKit behavior on a simulator
+        working-directory: /tmp
+        run: |
+          cat > p.m <<'EOF'
+          #import <UIKit/UIKit.h>
+          int main(void) { @autoreleasepool {
+            NSLog(@"iOS %@", NSProcessInfo.processInfo.operatingSystemVersionString);
+            for (NSString *s in @[ @"file:///missing/image.png", @"file://assets/image.png" ]) {
+              NSURL *u = [NSURL URLWithString:s]; NSURL *b = NSBundle.mainBundle.bundleURL;
+              NSLog(@"%@ host=%@ path=%@", s, u.host, u.path);
+              @try { NSLog(@"  old: %@", [b URLByAppendingPathComponent:[u.host stringByAppendingString:u.path]]); }
+              @catch (NSException *e) { NSLog(@"  old THROWS %@: %@", e.name, e.reason); }
+              NSLog(@"  new: %@", [b URLByAppendingPathComponent:[(u.host ?: @"") stringByAppendingString:(u.path ?: @"")]]);
+            }
+            CGImageRef none = NULL;
+            NSLog(@"imageWithCGImage:NULL scale 1 -> %@", [UIImage imageWithCGImage:none scale:1 orientation:UIImageOrientationUp]);
+          } return 0; }
+          EOF
+          xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=16.0 -fobjc-arc -framework UIKit -framework Foundation -framework CoreGraphics p.m -o p
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name|startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl spawn "$ID" "$PWD/p"
+      - uses: ./.github/actions/setup-node
+      - uses: ./.github/actions/yarn-install
+      - run: node ./scripts/releases/use-hermes-prebuilt.js
+      - uses: ./.github/actions/yarn-install
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Install pods
+        working-directory: packages/rn-tester
+        env:
+          RCT_USE_RN_DEP: '1'
+          RCT_USE_PREBUILT_RNCORE: '0'
+        run: bundle install && bundle exec pod update hermes-engine --no-repo-update
+      - name: Write the test script
+        run: |
+          cat > /tmp/t.sh <<'EOF'
+          cd "$GITHUB_WORKSPACE/packages/rn-tester"
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices[][]|select(.name|startswith("iPhone"))][0].udid')
+          xcodebuild test -workspace RNTesterPods.xcworkspace -scheme RNTesterUnitTests -sdk iphonesimulator \
+            -destination "id=$ID" -derivedDataPath /tmp/dd -only-testing:RNTesterUnitTests/RCTUtilsTests $EXTRA \
+            'LIBRARY_SEARCH_PATHS=$(inherited) $(SDKROOT)/usr/lib/swift $(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)' \
+            > "/tmp/$1.log" 2>&1
+          CODE=$?
+          grep -E "error:|Test Case|Executed|NSInvalidArgument|\*\* |Undefined|ld:" "/tmp/$1.log" | cut -c1-500 | head -60
+          echo "$1 exit code: $CODE"
+          exit $CODE
+          EOF
+      - name: Original source + new tests (must fail with NSInvalidArgumentException)
+        run: |
+          git checkout HEAD~2 -- packages/react-native/React/Base/RCTUtils.mm
+          git diff HEAD --stat
+          if bash /tmp/t.sh before; then echo "::error::The tests passed without the fix"; exit 1; fi
+          grep -q "NSInvalidArgumentException" /tmp/before.log
+      - name: Fixed source + new tests (must pass)
+        run: |
+          git checkout HEAD -- packages/react-native/React/Base/RCTUtils.mm
+          touch packages/react-native/React/Base/RCTUtils.mm
+          git status --short packages/react-native/React
+          bash /tmp/t.sh after
+      - name: Whole unit test target with the fix
+        run: |
+          sed -i '' 's#/RCTUtilsTests##' /tmp/t.sh
+          bash /tmp/t.sh all
+      - name: Log tails
+        if: failure()
+        run: tail -n 60 /tmp/*.log | cut -c1-600

@@ -7,6 +7,7 @@
 
 #import <XCTest/XCTest.h>
 
+#import <React/RCTConvert.h>
 #import <React/RCTLog.h>
 #import <React/RCTUtils.h>
 
@@ -63,6 +64,22 @@ static NSString *RCTLogsError(void (^block)(void))
         RCTValidateTypeOfViewCommandArgument(@"str", [NSString class], @"string", @"ScrollView", @"scrollTo", @"1st");
       }),
       nil);
+}
+
+- (void)testRCTImageFromLocalBundleAssetURLReturnsNilForMissingAbsoluteFile
+{
+  XCTAssertNil(RCTImageFromLocalBundleAssetURL([NSURL URLWithString:@"file:///missing/image.png"]));
+}
+
+- (void)testRCTConvertUIImageReturnsNilForMissingAbsoluteFile
+{
+  __block UIImage *image = nil;
+  NSString *error = RCTLogsError(^{
+    image = [RCTConvert UIImage:@{@"uri" : @"file:///missing/image.png"}];
+  });
+
+  XCTAssertNil(image);
+  XCTAssertTrue([error containsString:@"File not found"], @"Unexpected error: %@", error);
 }
 
 @end

@@ -1109,9 +1109,12 @@ UIImage *__nullable RCTImageFromLocalBundleAssetURL(NSURL *imageURL)
   }
   // Get the bundle URL, and add the image URL
   // Note that we have to add both host and path, since host is the first "assets" part
-  // while path is the rest of the URL
-  NSURL *bundleImageUrl = [[[NSBundle mainBundle] bundleURL]
-      URLByAppendingPathComponent:[imageURL.host stringByAppendingString:imageURL.path]];
+  // while path is the rest of the URL. Absolute file URLs (file:///path) have no host,
+  // and URLByAppendingPathComponent: throws if it is given nil.
+  NSString *host = imageURL.host ?: @"";
+  NSString *path = imageURL.path ?: @"";
+  NSURL *bundleImageUrl =
+      [[[NSBundle mainBundle] bundleURL] URLByAppendingPathComponent:[host stringByAppendingString:path]];
   return RCTImageFromLocalAssetURL(bundleImageUrl);
 }
 
